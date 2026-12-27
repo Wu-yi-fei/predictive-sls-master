@@ -1,128 +1,75 @@
 <p align="center">
-  <img src="pic/predsls.svg" width="100%" alt="PredSLS — Predictive System-Level Synthesis. A two-hop neighborhood on a chain." />
+  <img src="pic/predsls.svg" width="100%" alt="Predictive System-Level Synthesis. A two-hop communication neighborhood.">
 </p>
 
 <p align="center">
-  <strong>System-Level Performance and Communication Tradeoff in Networked Control with Predictions</strong><br/>
-  Yifei Wu &nbsp; · &nbsp; <a href="https://jingyu.io/">Jing Yu</a> &nbsp; · &nbsp; <a href="https://tongxin.me/">Tongxin Li</a>
+  <strong>System-Level Performance and Communication Tradeoff in Networked Control with Predictions</strong><br>
+  Yifei Wu &nbsp;·&nbsp; <a href="https://jingyu.io/">Jing Yu</a> &nbsp;·&nbsp; <a href="https://tongxin.me/">Tongxin Li</a>
 </p>
 
 <p align="center">
   <a href="https://arxiv.org/abs/2508.13475">Paper</a> &nbsp;·&nbsp;
-  <a href="paper/cdc_2025.pdf">Conference manuscript</a> &nbsp;·&nbsp;
+  <a href="paper/cdc_2025.pdf">CDC 2025</a> &nbsp;·&nbsp;
   <a href="#quick-start">Quick start</a> &nbsp;·&nbsp;
   <a href="#experiments">Experiments</a> &nbsp;·&nbsp;
-  <a href="#citation">Citation</a> &nbsp;·&nbsp;
   <a href="LICENSE">MIT license</a>
 </p>
 
-**How far should a controller communicate when forecasts are imperfect?** A larger neighborhood gives each controller access to more predictions. It can also expose the controller to errors from more distant nodes. [The paper](https://arxiv.org/pdf/2508.13475#page=14) studies when this tradeoff favors a finite communication radius.
+**PredSLS** designs distributed controllers that combine local state feedback with forecasts of future disturbances. Each controller is optimized for a specified communication radius, measured in network hops.
 
-PredSLS optimizes the closed-loop responses to disturbances and forecasts subject to spatial constraints. The implementation solves a convex quadratic program for each disturbance source, assembles the response columns, and evaluates the resulting state-feedback controller on a network.
-
-## Quick start
-
-Use Python 3.10 or newer. From the repository root, run the following commands in a POSIX shell.
-
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install -r requirements.txt
-python main.py --no-show
-```
-
-The default run prints the stage cost and writes `results/responses.pdf` and `results/trajectories.pdf`. Omit `--no-show` to display both figures.
+**Does an extra hop always help?** With imperfect forecasts, a controller can perform better with a smaller communication neighborhood.
 
 <p align="center">
-  <img src="pic/responses.png" width="90%" alt="Heatmaps of state and actuation magnitudes across 16 nodes and 20 time steps." />
+  <img src="pic/fig1-communication-tradeoff.png" width="100%" alt="The normalized cost gap decreases with communication distance without disturbances. With imperfect forecasts, the orange curve reaches its minimum at six hops.">
 </p>
 
-*Fig. 1. A single rollout on a 16-node chain with two-hop state locality, exact forecasts and seed 0. The panels show the state and the plant input contribution on a common logarithmic scale. White cells denote zero magnitude.*
-
-## Python interface
-
-The synthesis step depends on the plant, the horizon and the locality constraint. Reuse its output to compare forecasts on the same disturbance sequence.
-
-```python
-import numpy as np
-from model import chain, simulate, synthesize
-
-plant = chain(n=4)
-policy = synthesize(plant, horizon=6, locality=1)
-
-w = np.zeros((6, 4))
-w[2, 0] = 1.0
-
-exact = simulate(plant, policy, w, forecast=w)
-zero = simulate(plant, policy, w, forecast=np.zeros_like(w))
-print(exact.cost, zero.cost)
-```
-
-The arrays use time along the first axis. Each call resets the plant and the controller. The returned `Rollout` contains `x`, `u`, `w` and `cost`. Use `synthesize(plant, 6, 1, predictive=False)` to synthesize a feedback-only controller. Passing a zero forecast to a predictive controller keeps its original response matrices.
-
-## Experiments
-
-| Command | Purpose | Output |
-| --- | --- | --- |
-| `python main.py --radius 3 --bias 0.1 --seed 7` | Inspect one predictive rollout | Two PDFs in `results/` |
-| `python main.py --causal --no-show` | Synthesize and simulate feedback only | Two PDFs in `results/` |
-| `python main.py --sweep --trials 5` | Compare radii and forecast biases on five common seeds | `results/costs.csv` |
-| `python main.py --sweep` | Run the complete repository sweep | `results/costs.csv` |
-
-Use `--output PATH` to keep runs separate. The sweep solves once per source and radius, then reuses each controller across trials. The largest radius covers the full chain. The default sweep records 15 radii, 11 bias levels and 100 seeds, for 16,500 rows.
-
-The driver uses $A=B=\operatorname{tridiag}(0.5,1,0.5)$, $Q=R=I$, $x_0=0$ and $T=20$. At times $1$ through $T-8$, each disturbance component is drawn independently with mean zero and standard deviation $0.5$. All other disturbances are zero. The forecast adds a time-independent bias to the first node, $\hat w_t=w_t+b e_1$, with $b\in\{0,0.1,\ldots,1\}$.
-
-Each CSV row contains `seed`, `radius`, `forecast_bias` and `stage_cost`. The reported cost is
-
-$$
-J_{\mathrm{stage}}=\sum_{t=0}^{T-1}\left(x_t^\top Q x_t+u_t^\top R u_t\right).
-$$
-
-**Scope.** This driver uses a shorter horizon and a different disturbance and forecast model from [Section 6](https://arxiv.org/pdf/2508.13475#page=16). Its stage cost excludes a terminal penalty. Reproducing normalized regret requires a matched offline reference and a common terminal-cost convention.
-
-### Supplementary examples
-
-| Script | Experiment | Figure in `pic/` |
-| --- | --- | --- |
-| [zero_forecast_example.py](zero_forecast_example.py) | Spatially truncated predictive LQR gains with perfect or zero forecasts. Positive levels vary the disturbance distribution. | `rebuttal_zero_forecast_tradeoff_row.pdf` |
-| [internal_model_principle_example.py](internal_model_principle_example.py) | Feedback and forecast feedforward under a sinusoidal disturbance generated by an exosystem | `internal_model_principle_case_demo.pdf` |
-
-Run either script directly with Python. Both examples use independent controllers.
-
-## From system responses to control inputs
-
-For $x_{t+1}=Ax_t+Bu_t+w_t$, the four closed-loop response maps satisfy
-
-$$
-\begin{bmatrix}\mathbf{x}\\ \mathbf{u}\end{bmatrix}
-=
-\begin{bmatrix}
-\Phi^x & \widehat{\Phi}^x \\
-\Phi^u & \widehat{\Phi}^u
-\end{bmatrix}
-\begin{bmatrix}\mathbf{w}\\ \widehat{\mathbf{w}}\end{bmatrix}.
-$$
-
-Each column describes the effect of one disturbance source. On the default chain, a state response can reach nodes within $\kappa$ hops of that source. The input support extends one hop further through $B$. The same spatial masks apply to the forecast responses. The simulator takes a fixed forecast at initialization.
-
-| Component | Implementation |
-| --- | --- |
-| Plant and disturbance sequences | [Plant generators](model/plant_generators.py) · [Noise models](model/noise_models.py) |
-| Spatial synthesis and column assembly | [Algorithms](model/PredSLS/algorithms.py) · [Response constraints](model/PredSLS/constraints.py) · [Objective](model/PredSLS/objective.py) |
-| Controller realization and simulation | [Controllers](model/controller_models.py) · [Simulator](model/base_process.py) |
-| Separate time-indexed formulation | [Joint and two-stage subproblems](model/decomposition/algorithms.py) |
-
-The default driver solves the spatial subproblems sequentially. The time-indexed implementation is a separate research path with its own terminal constraints.
+[**Fig. 1**](https://arxiv.org/pdf/2508.13475v1#page=2) · Normalized cost gap between truncated controllers and the offline optimum, without disturbances (left) and with imperfect forecasts (right).
 
 <details>
-<summary>Controller block diagram</summary>
+<summary><h3>Controller and demo</h3></summary>
 
-![Plant, state feedback and predictive feedforward](pic/PredSLS.png)
+<p align="center">
+  <img src="pic/PredSLS.png" width="65%" alt="PredSLS controller block diagram">
+  <img src="pic/result.gif" width="32%" alt="Four agents tracking a trajectory">
+</p>
 
 </details>
 
-## Citation
+<details>
+<summary><h3>Quick start</h3></summary>
+
+<a id="quick-start"></a>With Python 3.10 or newer, run the following commands from the repository root.
+
+```bash
+python -m pip install -r requirements.txt
+python main.py
+```
+
+The default run uses a two-hop radius on a 16-node chain. It prints the stage cost and saves [response heatmaps](pic/responses.png) and [node trajectories](pic/trajectories.png) in `results/` as PDFs.
+
+</details>
+
+<details>
+<summary><h3>Experiments</h3></summary>
+
+<a id="experiments"></a>Compare stage costs at two communication radii with the same disturbances and forecast bias.
+
+```bash
+python main.py --radius 1 --bias 0.1 --seed 7 --output results/one-hop
+python main.py --radius 3 --bias 0.1 --seed 7 --output results/three-hop
+```
+
+Use `python main.py --sweep` to compare all radii and bias levels across 100 seeds. The sweep writes the stage cost of each run to `results/costs.csv`.
+
+| Additional examples | Command |
+| --- | --- |
+| Feedback without forecasts | `python main.py --causal` |
+| [Perfect and zero forecasts with truncated LQR gains](pic/zero-forecast.png) | `python zero_forecast_example.py` |
+
+</details>
+
+<details>
+<summary><h3>Cite this work</h3></summary>
 
 ```bibtex
 @misc{wu2025systemlevel,
@@ -135,4 +82,4 @@ The default driver solves the spatial subproblems sequentially. The time-indexed
 }
 ```
 
-For questions about the implementation, contact [Yifei Wu](mailto:yifeiwu1@link.cuhk.edu.cn), [Jing Yu](mailto:jingyua@umich.edu) or [Tongxin Li](mailto:tongxin@cuhk.edu.cn).
+</details>
