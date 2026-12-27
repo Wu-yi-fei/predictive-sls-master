@@ -1,0 +1,5 @@
+numpy>=1.26
+scipy>=1.11
+cvxpy>=1.4
+control>=0.9
+matplotlib>=3.7

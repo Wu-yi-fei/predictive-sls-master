@@ -1,35 +1,12 @@
-from .base_process import ControllerModel
-from .noise_models import FixedNoiseVector
-import numpy as np
 import control as ctrl
+import numpy as np
 
-'''
-To create a customized controller model, inherit the base function and customize the specified methods.
-
-class ControllerModel:
-    def initialize (self):
-        # initialize internal state
-    def controlConvergence(self, y, **kwargs):
-        # getControl without changing the internal state
-        return u
-    def getControl(self, y, **kwargs):
-        return u
-'''
+from .base_process import ControllerModel
 
 
 class OpenLoop_Controller(ControllerModel):
-    '''
-    The controller that gives zero control signal.
-    '''
-
     def __init__(self, n_u=0):
-        self._n_u = n_u
-
-    def initialize(self):
-        self._u = np.zeros([self._n_u, 1])
-
-    def controlConvergence(self, y, **kwargs):
-        return self._u.copy()
+        self._u = np.zeros((n_u, 1))
 
     def getControl(self, y, **kwargs):
         return self._u.copy()
@@ -37,156 +14,61 @@ class OpenLoop_Controller(ControllerModel):
 
 class Causal_StateFeedback_Controller(ControllerModel):
     def __init__(self, A, B, Q, R, _horizon=1):
-        self._A = A
-        self._B = B
-        self._Q = Q
-        self._R = R
-
+        self._P, _, self._K = ctrl.dare(A, B, Q, R)
         self._horizon = _horizon
-
-        self._n_x = np.shape(self._A)[1]
-        self._n_u = np.shape(self._B)[1]
-
-        self._x = np.zeros([self._n_x, 1])
-
-        self._P, _, _ = ctrl.dare(self._A, self._B, self._Q, self._R)
-        self._D = self._get_D(self._B, self._P, self._R)
-
-    @staticmethod
-    def _get_D(B, P, R):
-        D = np.matmul(np.linalg.inv(R + np.matmul(np.matmul(np.transpose(B), P), B)), np.transpose(B))
-        return D
-
-    @staticmethod
-    def _remove(array):  # e.g., [w0, w1,w2] -> [w1, w2]
-        return array[1:]
+        self._u = np.zeros((B.shape[1], 1))
 
     def initialize(self):
-        self._x = np.zeros([self._n_x, 1])
-
-        P = self._P
-        D = self._D
-
-        _E = np.matmul(P, np.matmul(self._A, self._x))
-        self._u = -np.matmul(D, _E)
+        self._u.fill(0)
 
     def getControl(self, y, **kwargs):
-        self._x = y
-        self._horizon = self._horizon - 1
-        P = self._P
-        D = self._D
-        _E = np.matmul(P, np.matmul(self._A, self._x))
-        self._u = -np.matmul(D, _E)
-
+        self._u = -self._K @ y
         return self._u.copy()
 
-class Noncausal_StateFeedback_Controller(ControllerModel):
-    def __init__(self, A, B, Q, R, d, _horizon=1, _locality = False):
 
-        self._d = d
+class Noncausal_StateFeedback_Controller(Causal_StateFeedback_Controller):
+    def __init__(self, A, B, Q, R, d, _horizon=1, _locality=False):
+        super().__init__(A, B, Q, R, _horizon)
+        D = np.linalg.solve(R + B.T @ self._P @ B, B.T)
+        F = A - B @ self._K
+        mask = 1
+        if _locality:
+            if B.shape[1] != A.shape[0]:
+                raise ValueError("Localized Riccati control requires one input per state.")
+            graph = (A != 0) | np.eye(len(A), dtype=bool)
+            mask = np.linalg.matrix_power(graph, d)
+            self._K = self._K * mask
+        self._preview = []
+        for _ in range(_horizon):
+            self._preview.append((D @ self._P) * mask)
+            D = D @ F.T
 
-        self._A = A
-        self._B = B
-        self._Q = Q
-        self._R = R
+    def initialize(self, hat_ws=None, *, hat_delta0=None):
+        self.hat_ws = hat_ws if hat_ws is not None else hat_delta0
+        if self.hat_ws is None or len(self.hat_ws) < self._horizon:
+            raise ValueError("A full forecast is required for noncausal Riccati control.")
+        return self.getControl(np.zeros((self._K.shape[1], 1)), t=0)
 
-        self._horizon = _horizon
-        self._locality = _locality
-
-        self._n_x = np.shape(self._A)[1]
-        self._n_u = np.shape(self._B)[1]
-
-        self._x = np.zeros([self._n_x, 1])
-        self.hat_ws = np.zeros([self._horizon, self._n_x, 1])
-
-        self._P, _, _ = ctrl.dare(self._A, self._B, self._Q, self._R)
-        self._D = self._get_D(self._B, self._P, self._R)
-        self._H = self._get_H(self._B, self._D)
-        self._F = self._get_F(self._A, self._P, self._H)
-
-    @staticmethod
-    def _get_D(B, P, R):
-        D = np.matmul(np.linalg.inv(R + np.matmul(np.matmul(np.transpose(B), P), B)), np.transpose(B))
-        return D
-
-    @staticmethod
-    def _get_H(B, D):
-        H = np.matmul(B, D)
-        return H
-
-    @staticmethod
-    def _get_F(A, P, H):
-        F = A - np.matmul(H, np.matmul(P, A))
-        return F
-
-    @staticmethod
-    def _remove(array):  # e.g., [w0, w1,w2] -> [w1, w2]
-        return array[1:]
-
-    def initialize(self, hat_ws):
-        self._x = np.zeros([self._n_x, 1])
-        self._u = np.zeros([self._n_u, 1])
-        self.hat_ws = hat_ws
-
-        P = self._P
-        D = self._D
-        F = self._F
-
-        _G = _G = np.zeros(np.shape(self._u))
-
-        commsAdj = np.absolute(self._A) > 0
-        locality = np.linalg.matrix_power(commsAdj, self._d)
-        locality = np.matmul(locality, np.eye(locality.shape[1]))
-        for s in range(0, self._horizon):
-            _G1 = np.matmul(D, np.matmul(np.linalg.matrix_power(np.transpose(F), s), P))
-            if self._locality:
-                _G1 = _G1*locality
-            _G += np.matmul(_G1, self.hat_ws[s])
-        _E1 = np.matmul(D, np.matmul(P, self._A))
-        if self._locality:
-            _E1 = _E1*locality
-        _E = np.matmul(_E1, self._x)
-        # print("--------------- K and L -------------------")
-        # print("K_0=", -np.matmul(D, np.matmul(P, self._A)))
-        # print("L_0=",np.matmul(D, _G1))
-        # print("----------------------------------------------------")
-        self._u = - _E - _G
-
-        return self._u
-
-    def controlConvergence(self, x, **kwargs):
+    def getControl(self, y, t=None):
+        if t is None:
+            t = self._next_step
+        if not 0 <= t < self._horizon:
+            raise IndexError("Riccati control horizon exceeded.")
+        self._next_step = t + 1
+        self._u = -self._K @ y
+        for gain, w in zip(self._preview, self.hat_ws[t : self._horizon]):
+            self._u -= gain @ w
         return self._u.copy()
 
-    def getControl(self, y, **kwargs):
-        self._x = y
-        self._horizon = self._horizon - 1
-        self.hat_ws = self._remove(self.hat_ws)
-        P = self._P
-        D = self._D
-        F = self._F
 
-        _G = np.zeros(np.shape(self._u))
+def _vectors(values, n):
+    if values is None:
+        return []
+    return list(np.asarray(values, dtype=float).reshape(-1, n, 1))
 
-        commsAdj = np.absolute(self._A) > 0
-        locality = np.linalg.matrix_power(commsAdj, self._d)
-        locality = np.matmul(locality, np.eye(locality.shape[1]))
 
-        for s in range(0, self._horizon):
-            _G1 = np.matmul(D, np.matmul(np.linalg.matrix_power(np.transpose(F), s), P))
-            if self._locality:
-                _G1 = _G1 * locality
-            _G += np.matmul(_G1, self.hat_ws[s])
-
-        _E1 = np.matmul(D, np.matmul(P, self._A))
-        if self._locality:
-            _E1 = _E1 * locality
-        _E = np.matmul(_E1, self._x)
-        # print("--------------- K and L -------------------")
-        # print("K_0=", -np.matmul(D, np.matmul(P, self._A)))
-        # print("L_0=",np.matmul(D, _G1))
-        # print("----------------------------------------------------")
-        self._u = - _E - _G
-        return self._u
+def _apply(blocks, offset, signals):
+    return sum(blocks[offset + k] @ value for k, value in enumerate(signals))
 
 
 class SLS_StateFeedback_Controller(ControllerModel):
@@ -194,192 +76,52 @@ class SLS_StateFeedback_Controller(ControllerModel):
         self._n_x = n_x
         self._n_u = n_u
         self._fir_horizon = FIR_horizon
-
-        self._Phi_x = []  # = [ Phi_x[0], Phi_x[1], Phi_x[2], ... Phi_x[FIR_horizon] ]
-        self._Phi_u = []  # = [ Phi_x[0], Phi_u[1], Phi_u[2], ... Phi_x[FIR_horizon] ]
-
+        self._Phi_x = []
+        self._Phi_u = []
         self._delta = []
-        self._tilde_x = np.zeros([self._n_x, 1])
-        self._u = np.zeros([self._n_u, 1])
-
-    @staticmethod
-    def _conv_computation(M, N, lb, ub, k):
-        # perform computation sum_{tau = lb}^{ub-1} M[t]N[t-k]
-        if (len(M) == 0) or (len(N) == 0):
-            return 0
-        conv = 0
-        for t in range(lb, ub):
-            if (t < len(M)) and (t - k < len(N)) and (t - k >= 0):
-                conv += np.matmul(M[t], N[t - k])
-
-        return conv
-
-    @staticmethod
-    def _FIFO_insert(fifo_list, element, max_size):  # e.g., [w2,w1,w0] -> [w3,w2,w1,w0] -> [w3,w2,w1]
-        fifo_list.insert(0, element)
-        # maintain delta length
-        while len(fifo_list) > max_size:
-            fifo_list.pop(-1)
-
-    @staticmethod
-    def _FIFO_insert_inverse(fifo_list, element, max_size):   # e.g., [w2,w1,w0] -> [w3,w2,w1,w0] -> [w3,w2,w1]
-        fifo_list.append(element)
-        while len(fifo_list) > max_size:
-            fifo_list.pop(0)
+        self._bar_delta = []
+        self._u = np.zeros((n_u, 1))
 
     def initialize(self, delta0=None):
-        self._delta = []
-        if delta0 is not None:
-            if isinstance(delta0, list):
-                for delta in delta0:
-                    self.add_valid_delta(delta)
-            else:
-                self.add_valid_delta(delta0)
+        self._delta = _vectors(delta0, self._n_x)
+        self._bar_delta = [np.zeros_like(w) for w in self._delta]
+        self._u.fill(0)
 
-        self._tilde_x = np.zeros([self._n_x, 1])
+    def _forecast(self, t):
+        return np.zeros((self._n_x, 1)), 0
 
-    def add_valid_delta(self, delta=None):
-        # check if the disturbance is valid
-        if (delta.shape[0] == self._n_x) and (delta.shape[1] == 1):
-            self._delta.append(delta)
-
-    def getControl(self, y, t):
-        self._FIFO_insert_inverse(self._delta, y - self._tilde_x, self._fir_horizon + 1)
-        # print("_delta", self._delta)
-        if t == 0:
-            self._u = np.zeros([self._n_x, 1])
-        else:
-            self._u =self._conv_computation(M=self._Phi_u[t*(self._fir_horizon + 1):(t + 1)*(self._fir_horizon + 1)],
-                                  N=self._delta,
-                                  lb=0,
-                                  ub=t+1,
-                                  k=0)
-        # print(self._delta)
-        # print(self._Phi_u[t*(self._fir_horizon + 1):(t + 1)*(self._fir_horizon + 1)])
-        self._tilde_x = self._conv_computation(M=self._Phi_x[t*(self._fir_horizon + 1):(t + 1)*(self._fir_horizon + 1)],
-                                               N=self._delta,
-                                               lb=0,
-                                               ub=t,
-                                               k=-1)
-        return self._u
+    def getControl(self, y, t=None):
+        if t is None:
+            t = len(self._delta)
+        if not 0 <= t < self._fir_horizon:
+            raise IndexError("SLS control horizon exceeded.")
+        if t != len(self._delta):
+            raise ValueError("SLS control steps must be consecutive.")
+        offset = t * (self._fir_horizon + 1)
+        x_hat, u_hat = self._forecast(t)
+        self._delta.append(y - _apply(self._Phi_x, offset, self._delta))
+        self._bar_delta.append(x_hat - _apply(self._Phi_x, offset, self._bar_delta))
+        w = np.subtract(self._delta, self._bar_delta)
+        self._u = _apply(self._Phi_u, offset, w) + u_hat
+        return self._u.copy()
 
 
-class Predictive_SLS_StateFeedback_Controller(ControllerModel):
+class Predictive_SLS_StateFeedback_Controller(SLS_StateFeedback_Controller):
     def __init__(self, n_x=0, n_u=0, FIR_horizon=1):
-        self._n_x = n_x
-        self._n_u = n_u
-        self._fir_horizon = FIR_horizon
-
-        self._Phi_x = []  # = [ Phi_x[0], Phi_x[1], Phi_x[2], ... Phi_x[FIR_horizon] ]
-        self._Phi_u = []  # = [ Phi_x[0], Phi_u[1], Phi_u[2], ... Phi_x[FIR_horizon] ]
-        self._Phi_hat_x = []  # = [ Phi_hat_x[FIR_horizon], ..., Phi_hat_x[-1] , Phi_hat_x[0], Phi_hat_x[1], ..., Phi_hat_x[FIR_horizon] ]
-        self._Phi_hat_u = []  # = [ Phi_hat_u[FIR_horizon], ..., Phi_hat_u[-1] , Phi_hat_u[0], Phi_hat_u[1], ..., Phi_hat_u[FIR_horizon] ]
-
-        self._delta = []
-        self._bar_delta = []
+        super().__init__(n_x, n_u, FIR_horizon)
+        self._Phi_hat_x = []
+        self._Phi_hat_u = []
         self._hat_delta = []
-        self._Phi_hat_x_w_hat = np.zeros([self._n_x, 1])
-        self._line_x = np.zeros([self._n_x, 1])
-        self._tilde_x = np.zeros([self._n_x, 1])
-        self._u = np.zeros([self._n_u, 1])
-
-    @staticmethod
-    def _conv_computation(M, N, lb, ub, k):
-        # perform computation sum_{tau = lb}^{ub-1} M[t]N[t-k]
-        if (len(M) == 0) or (len(N) == 0):
-            return 0
-        conv = 0
-        # print("M=", M)
-        # print("N=", N)
-        for t in range(lb, ub):
-            if (t < len(M)) and (t - k < len(N)) and (t - k >= 0):
-                conv += np.matmul(M[t], N[t - k])
-        # print("M*N=", conv)
-        return conv
-
-    @staticmethod
-    def _minus(a, b):
-        c = []
-        for t in range(len(a)):
-            c.append(a[t] - b[t])
-        return c
-
-    @staticmethod
-    def _FIFO_insert(fifo_list, element, max_size):   # e.g., [w2,w1,w0] -> [w3,w2,w1,w0] -> [w3,w2,w1]
-        fifo_list.insert(0, element)
-        while len(fifo_list) > max_size:
-            fifo_list.pop(-1)
-
-    @staticmethod
-    def _FIFO_insert_inverse(fifo_list, element, max_size):   # e.g., [w2,w1,w0] -> [w3,w2,w1,w0] -> [w3,w2,w1]
-        fifo_list.append(element)
-        while len(fifo_list) > max_size:
-            fifo_list.pop(0)
 
     def initialize(self, delta0=None, hat_delta0=None):
-        self._delta = []
-        if delta0 is not None:
-            if isinstance(delta0, list):
-                for delta in delta0:
-                    self.add_valid_delta(delta)
-            else:
-                self.add_valid_delta(delta0)
+        super().initialize(delta0)
+        self._hat_delta = _vectors(hat_delta0, self._n_x)
+        if hat_delta0 is not None and len(self._hat_delta) != self._fir_horizon:
+            raise ValueError("Expected one forecast vector per horizon step.")
 
-        self._hat_delta = []
-        if hat_delta0 is not None:
-            if isinstance(hat_delta0, list):
-                for hat_delta in hat_delta0:
-                    self.add_valid_hat_delta(hat_delta)
-            else:
-                self.add_valid_hat_delta(hat_delta0)
-
-        self._bar_delta = []
-
-        self._tilde_x = np.zeros([self._n_x, 1])
-
-    def add_valid_delta(self, delta=None):
-        # check if the disturbance is valid
-        if (delta.shape[0] == self._n_x) and (delta.shape[1] == 1):
-            self._delta.append(delta)
-
-    def add_valid_hat_delta(self, hat_delta=None):
-        # check if the prediction is valid
-        if (hat_delta.shape[0] == self._n_x) and (hat_delta.shape[1] == 1):
-            self._hat_delta.append(hat_delta)
-
-    def getControl(self, y, t=0):
-        self._Phi_hat_x_w_hat = (
-            self._conv_computation(M=self._Phi_hat_x[t * self._fir_horizon: (t + 1) * self._fir_horizon],
-                                   N=self._hat_delta,
-                                   lb=0,
-                                   ub=self._fir_horizon,
-                                   k=1))
-        self._FIFO_insert_inverse(self._delta, y - self._tilde_x, self._fir_horizon + 1)
-        self._FIFO_insert_inverse(self._bar_delta, self._Phi_hat_x_w_hat - self._line_x, self._fir_horizon + 1)
-        self._line_x = (self._conv_computation(M=self._Phi_x[t*(self._fir_horizon + 1):(t + 1)*(self._fir_horizon + 1)],
-                                               N=self._bar_delta,
-                                               lb=0,
-                                               ub=t,
-                                               k=-1))
-        self._tilde_x = self._conv_computation(
-            M=self._Phi_x[t * (self._fir_horizon + 1):(t + 1) * (self._fir_horizon + 1)],
-            N=self._delta,
-            lb=0,
-            ub=t,
-            k=-1)
-        K = self._minus(self._delta, self._bar_delta)
-        u = (
-                self._conv_computation(M=self._Phi_u[t*(self._fir_horizon + 1):(t + 1)*(self._fir_horizon + 1)],
-                                       N=K,
-                                       lb=0,
-                                       ub=t + 1,
-                                       k=0)
-                +
-                self._conv_computation(M=self._Phi_hat_u[t * self._fir_horizon:(t + 1) * self._fir_horizon],
-                                       N=self._hat_delta,
-                                       lb=0,
-                                       ub=self._fir_horizon,
-                                       k=1)
-        )
-
-        return u
+    def _forecast(self, t):
+        if self._fir_horizon == 1 or not self._hat_delta:
+            return super()._forecast(t)
+        offset = t * self._fir_horizon + 1
+        forecast = self._hat_delta[:-1]
+        return _apply(self._Phi_hat_x, offset, forecast), _apply(self._Phi_hat_u, offset, forecast)

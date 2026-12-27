@@ -1,193 +1,113 @@
+import argparse
 import csv
+from pathlib import Path
 
+import matplotlib.pyplot as plt
 import numpy as np
-from numpy.ma.core import array
 
-from model.PredSLS import objective
-from model.PredSLS.algorithms import *
-from model.plant_generators import *
-from tools.visualization_tools import *
-from model.noise_models import *
-from model.PredSLS.objective import *
-import time
+from model import chain, simulate, synthesize
+from tools.visualization_tools import plot_heat_map, plot_time_trajectory
 
-# state feedback control process
-def distributed_control(sim_horizon, agent_number, predictive, d_locality, comm_speed, prediction_error=0, order=0):
-    Phi_x = []
-    Phi_u = []
-    Phi_hat_x = []
-    Phi_hat_u = []
-    sys = LTI_System(n_x=agent_number, n_w=agent_number)
-    generate_doubly_stochastic_chain(
-        system_model=sys,
-        rho=1,
-        actuator_density=1,
-        alpha=0.2
-    )
-    generate_BCD_and_zero_initialization(sys)
-    np.random.seed(order)
 
-    A = np.array([[1, 0.5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-                  [0.5, 1, 0.5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-                  [0, 0.5, 1, 0.5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-                  [0, 0, 0.5, 1, 0.5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-                  [0, 0, 0, 0.5, 1, 0.5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-                  [0, 0, 0, 0, 0.5, 1, 0.5, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-                  [0, 0, 0, 0, 0, 0.5, 1, 0.5, 0, 0, 0, 0, 0, 0, 0, 0],
-                  [0, 0, 0, 0, 0, 0, 0.5, 1, 0.5, 0, 0, 0, 0, 0, 0, 0],
-                  [0, 0, 0, 0, 0, 0, 0, 0.5, 1, 0.5, 0, 0, 0, 0, 0, 0],
-                  [0, 0, 0, 0, 0, 0, 0, 0, 0.5, 1, 0.5, 0, 0, 0, 0, 0],
-                  [0, 0, 0, 0, 0, 0, 0, 0, 0, 0.5, 1, 0.5, 0, 0, 0, 0],
-                  [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.5, 1, 0.5, 0, 0, 0],
-                  [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.5, 1, 0.5, 0, 0],
-                  [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.5, 1, 0.5, 0],
-                  [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.5, 1, 0.5],
-                  [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.5, 1]])
+def disturbances(horizon, nodes, seed):
+    rng = np.random.RandomState(seed)
+    w = np.zeros((horizon, nodes))
+    active = max(horizon - 8, 0)
+    w[1 : active + 1] = rng.normal(0, 0.5, (active, nodes))
+    return w
 
-    sys._B2 = np.array([[1, 0.5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-                  [0.5, 1, 0.5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-                  [0, 0.5, 1, 0.5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-                  [0, 0, 0.5, 1, 0.5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-                  [0, 0, 0, 0.5, 1, 0.5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-                  [0, 0, 0, 0, 0.5, 1, 0.5, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-                  [0, 0, 0, 0, 0, 0.5, 1, 0.5, 0, 0, 0, 0, 0, 0, 0, 0],
-                  [0, 0, 0, 0, 0, 0, 0.5, 1, 0.5, 0, 0, 0, 0, 0, 0, 0],
-                  [0, 0, 0, 0, 0, 0, 0, 0.5, 1, 0.5, 0, 0, 0, 0, 0, 0],
-                  [0, 0, 0, 0, 0, 0, 0, 0, 0.5, 1, 0.5, 0, 0, 0, 0, 0],
-                  [0, 0, 0, 0, 0, 0, 0, 0, 0, 0.5, 1, 0.5, 0, 0, 0, 0],
-                  [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.5, 1, 0.5, 0, 0, 0],
-                  [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.5, 1, 0.5, 0, 0],
-                  [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.5, 1, 0.5, 0],
-                  [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.5, 1, 0.5],
-                  [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.5, 1]])
 
-    sys._A = A
+def run_case(system, controller, w, bias):
+    forecast = None
+    if bias is not None:
+        forecast = w.copy()
+        forecast[:, 0] += bias
+    return simulate(system, controller, w, forecast)
 
-    noise = FixedNoiseVector(n_w=sys._n_w, horizon=horizon, FIR_horizon=horizon)
-    noise.generateNoiseFromNoiseModel(cls=ZeroNoise)
-    for i in range(horizon-8):
-        for j in range(len(A)):
-            noise._w[i+1][j] = np.random.normal(0, 0.5)
 
-    noise_prediction = None
-    if predictive:
-        noise_prediction = FixedNoiseVector(n_w=sys._n_w, horizon=horizon, FIR_horizon=horizon)
-        noise_prediction.generateNoiseFromNoiseModel(cls=ZeroNoise)
-        for i in range(horizon):
-            for j in range(len(A)):
-                if j == 0:
-                    noise_prediction._w[i][j] = noise._w[i][j] + prediction_error
-                else:
-                    noise_prediction._w[i][j] = noise._w[i][j]
+def plot_case(system, result, output=None, show=True):
+    Bu = result.u @ system._B2.T
+    heatmap = plot_heat_map(result.x, Bu, show=False)
+    traces = plot_time_trajectory(result.x, Bu, result.w, show=False)
+    if output is not None:
+        heatmap.savefig(output / "responses.pdf")
+        traces.savefig(output / "trajectories.pdf")
+    if show:
+        plt.show()
+    plt.close(heatmap)
+    plt.close(traces)
 
-    # w = np.array(noise._w)
-    # w_hat = np.array(noise_prediction._w)
-    objs = 0
-    for agent_i in range(agent_number):
 
-        synthesizer = Distributed_SLS_Predictive(
-            system_model=sys,
-            FIR_horizon=FIR_horizon,
-            predictive=predictive,
-            agent=agent_i,
-            d_locality = d_locality
-        )
-        synthesizer << SLS_Obj_LQ_Dist()
-        if predictive:
-            phi_x, phi_hat_x, phi_u, phi_hat_u, obj = synthesizer.synthesizedControllerModel()
-            Phi_x.append(phi_x)
-            Phi_u.append(phi_u)
-            Phi_hat_x.append(phi_hat_x)
-            Phi_hat_u.append(phi_hat_u)
-        else:
-            phi_x, phi_u, obj = synthesizer.synthesizedControllerModel()
-            Phi_x.append(phi_x)
-            Phi_u.append(phi_u)
+def distributed_control(
+    sim_horizon,
+    agent_number,
+    predictive,
+    d_locality,
+    comm_speed=100,
+    prediction_error=0,
+    order=0,
+    *,
+    output=None,
+    show=True,
+):
+    system = chain(agent_number)
+    policy = synthesize(system, sim_horizon, d_locality, predictive)
+    w = disturbances(sim_horizon, agent_number, order)
+    result = run_case(system, policy, w, prediction_error if predictive else None)
+    print(f"Stage cost = {result.cost:.10g}")
+    plot_case(system, result, output, show)
+    return np.array([[result.cost]])
 
-        objs += obj
-    Phi_x = np.array(Phi_x).transpose(1,2,0,3).reshape((horizon + 1) * (horizon + 1), space_dimension, -1)
-    Phi_u = np.array(Phi_u).transpose(1,2,0,3).reshape((horizon + 1) * (horizon + 1), space_dimension, -1)
-    if predictive:
-        Phi_hat_x = np.array(Phi_hat_x).transpose(1, 2, 0, 3).reshape((horizon) * (horizon), space_dimension, -1)
-        Phi_hat_u = np.array(Phi_hat_u).transpose(1, 2, 0, 3).reshape((horizon) * (horizon), space_dimension, -1)
 
-    if predictive:
-        controller = Predictive_SLS_StateFeedback_Controller(
-            n_x=sys._n_x,
-            n_u=sys._n_u,
-            FIR_horizon=horizon
-        )
-        controller._Phi_x = [None] * (horizon + 1) * (horizon + 1)
-        controller._Phi_u = [None] * (horizon + 1) * (horizon + 1)
-        controller._Phi_hat_x = [None] * horizon * horizon
-        controller._Phi_hat_u = [None] * horizon * horizon
-        for t in range((horizon + 1) * (horizon + 1)):
-            controller._Phi_x[t] = Phi_x[t]
-            controller._Phi_u[t] = Phi_u[t]
-        for t in range(horizon * horizon):
-            controller._Phi_hat_x[t] = Phi_hat_x[t]
-            controller._Phi_hat_u[t] = Phi_hat_u[t]
+def sweep(system, args):
+    path = args.output / "costs.csv"
+    biases = np.arange(11) / 10 if args.predictive else [None]
+    with path.open("w", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(["seed", "radius", "forecast_bias", "stage_cost"])
+        for radius in range(1, args.nodes):
+            policy = synthesize(system, args.horizon, radius, args.predictive)
+            for seed in range(args.seed, args.seed + args.trials):
+                w = disturbances(args.horizon, args.nodes, seed)
+                for bias in biases:
+                    result = run_case(system, policy, w, bias)
+                    writer.writerow([seed, radius, bias, result.cost])
+            stream.flush()
+            print(f"Completed radius {radius}/{args.nodes - 1}", flush=True)
+    print(f"Wrote {path}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description="PredSLS on an open chain")
+    parser.add_argument("--nodes", type=int, default=16)
+    parser.add_argument("--horizon", type=int, default=20)
+    parser.add_argument("--radius", type=int, default=2)
+    parser.add_argument("--bias", type=float, default=0.0)
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--causal", dest="predictive", action="store_false")
+    parser.add_argument("--sweep", action="store_true", help="Scan all radii and forecast biases")
+    parser.add_argument("--trials", type=int, default=100, help="Number of seeds for the sweep")
+    parser.add_argument("--output", type=Path, default=Path("results"))
+    parser.add_argument("--no-show", action="store_true", help="Save figures without opening windows")
+    args = parser.parse_args()
+    if args.nodes < 2 or args.horizon < 1 or args.radius < 0 or args.trials < 1:
+        parser.error("Use at least two nodes, a positive horizon and trial count, and radius >= 0")
+    args.output.mkdir(parents=True, exist_ok=True)
+    if args.sweep:
+        sweep(chain(args.nodes), args)
     else:
-        controller = SLS_StateFeedback_Controller(
-            n_x=sys._n_x,
-            n_u=sys._n_u,
-            FIR_horizon=horizon
+        distributed_control(
+            args.horizon,
+            args.nodes,
+            args.predictive,
+            args.radius,
+            prediction_error=args.bias,
+            order=args.seed,
+            output=args.output,
+            show=not args.no_show,
         )
-        controller._Phi_x = [None] * (horizon + 1) * (horizon + 1)
-        controller._Phi_u = [None] * (horizon + 1) * (horizon + 1)
-        for t in range((horizon + 1) * (horizon + 1)):
-            controller._Phi_x[t] = Phi_x[t]
-            controller._Phi_u[t] = Phi_u[t]
-
-    simulator = Simulator(
-        system=sys,
-        noise=noise,
-        horizon=horizon,
-        prediction=noise_prediction  # noise_prediction
-    )
-    simulator.setController(
-        controller=controller
-    )
-
-    # run the simulation
-    x_history, y_history, z_history, u_history, w_history = simulator.run()
-
-    print("LQR Objective=", objective.LQC(sys._A, sys._B2, sys._C1, sys._D12).ObjectiveValue(us=u_history, xs=x_history[:]))
-
-    # plot
-    Bu_history = matrix_list_multiplication(sys._B2, u_history)
-    plot_heat_map(x_history[:], Bu_history[:], 'Trajectories')
-    plot_time_trajectory(np.array(x_history)[:, :, 0], np.array(Bu_history)[:, :, 0],
-                         np.array(noise.getNoiseTrajectroy1())[:, :])
-    return objective.LQC(sys._A, sys._B2, sys._C1, sys._D12).ObjectiveValue(us=u_history, xs=x_history[:])
+        print(f"Wrote responses.pdf and trajectories.pdf in {args.output}")
 
 
-
-
-if __name__ == '__main__':
-    predictive = True
-    space_dimension = 16
-    FIR_horizon = 20
-    horizon = 20
-    comm_speed = 100
-
-    iter = 0
-
-    for order in range(100):
-        prediction_error = 0
-        while prediction_error <= 1.0:
-            if prediction_error == 0:
-                print("--------------------", iter, "| centralized | error=%s-------------------"%prediction_error)
-                cost_c = distributed_control(horizon, space_dimension, predictive, 222, comm_speed,
-                                             prediction_error=prediction_error, order=order)
-
-
-            for d_locality in range(1,space_dimension):
-                print("--------------------", iter, "| d=%s | error=%s-------------------" % (d_locality, prediction_error))
-                cost_d = distributed_control(horizon, space_dimension, predictive, d_locality, comm_speed,
-                                             prediction_error=prediction_error, order=order)
-                iter+=1
-            if prediction_error == 0:
-                prediction_error = 0.1
-            else:
-                prediction_error = prediction_error + 0.1
+if __name__ == "__main__":
+    main()
